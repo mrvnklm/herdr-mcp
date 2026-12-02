@@ -92,7 +92,8 @@ type Server struct {
 
 	// core reaches the herdr desktop app's sessions for the app_* tools; nil
 	// leaves them out.
-	core *core.Client
+	core    *core.Client
+	appOnly bool
 	// appPromptMu guards appPromptTimes, the app_prompt calls of the last
 	// minute, against appPromptsPerMinute.
 	appPromptMu    sync.Mutex
@@ -110,6 +111,9 @@ type Options struct {
 	Schema  *herdr.Schema
 	Client  Caller
 	Version string
+	// AppOnly drops every Herdr socket tool and its instructions: with the TUI gone,
+	// only the app_* tools over herdr-core remain. It needs Core.
+	AppOnly bool
 	Allow   []string
 	Deny    []string
 	// Machines, when set, adds a "machine" argument to every routable tool and
@@ -144,6 +148,9 @@ type Options struct {
 }
 
 func serverInstructions(options Options) string {
+	if options.AppOnly {
+		return appOnlyInstructions
+	}
 	text := instructions
 	if options.MaxWaitMS > 0 {
 		text += nonBlockingInstructions
@@ -156,6 +163,9 @@ func serverInstructions(options Options) string {
 
 // New registers one MCP tool for every selected method in the Herdr request schema.
 func New(options Options) (*Server, error) {
+	if options.AppOnly && (options.Core == nil || options.SessionActions || options.SessionNew) {
+		return nil, fmt.Errorf("--app-only needs --app and excludes --session-actions and --session-new")
+	}
 	mcpServer := mcp.NewServer(&mcp.Implementation{
 		Name:    "herdr-mcp",
 		Title:   "Herdr socket API",
@@ -167,6 +177,7 @@ func New(options Options) (*Server, error) {
 		Client:   options.Client,
 		Version:  options.Version,
 		Machines: options.Machines,
+		appOnly:  options.AppOnly,
 		allow:    options.Allow,
 		deny:     options.Deny,
 		toolSet:  map[string]struct{}{},
@@ -215,6 +226,9 @@ func New(options Options) (*Server, error) {
 // body of both construction and Reload, so a hot reload cannot drift from a
 // cold start.
 func (s *Server) register(schema *herdr.Schema) error {
+	if s.appOnly {
+		return nil
+	}
 	methods, err := schema.Methods(s.allow, s.deny)
 	if err != nil {
 		return err

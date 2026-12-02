@@ -53,6 +53,7 @@ type commonFlags struct {
 	sessionNew      bool
 	sessionNewArgs  string
 	app             bool
+	appOnly         bool
 	hcBinary        string
 	hcSocket        string
 	maxWait         int
@@ -314,6 +315,7 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 	flags.BoolVar(&common.sessionNew, "session-new", envBool("HERDR_MCP_SESSION_NEW", false), "add session_new, which starts Claude Code in a new tab beside an existing Claude session; at most 3 per hour, sharing the cooldown of --session-actions")
 	flags.StringVar(&common.sessionNewArgs, "session-new-args", os.Getenv("HERDR_MCP_SESSION_NEW_ARGS"), "space-separated arguments for every Claude that session_new starts, e.g. --session-new-args=--dangerously-skip-permissions")
 	flags.BoolVar(&common.app, "app", envBool("HERDR_MCP_APP", false), "add app_list, app_get, app_read, app_wait and app_prompt for the sessions of the herdr desktop app, reached through herdr-core's hc command line")
+	flags.BoolVar(&common.appOnly, "app-only", envBool("HERDR_MCP_APP_ONLY", false), "with --app: expose only the app_* tools, no Herdr socket tools (for a setup without the herdr terminal UI)")
 	flags.StringVar(&common.hcBinary, "hc-bin", envDefault("HERDR_MCP_HC_BIN", "herdr-core"), "herdr-core (hc) binary used by --app")
 	flags.StringVar(&common.hcSocket, "hc-socket", os.Getenv("HERDR_MCP_HC_SOCKET"), "herdr-core socket that must answer before --app calls hc (default: the HC_SESSION or default session under ~/.local/state/herdr-core); hc would otherwise start a new core")
 	flags.IntVar(&common.maxWait, "max-wait-ms", envInt("HERDR_MCP_MAX_WAIT_MS", 0), "fill in and cap timeout_ms on agent_wait and drop wait from agent_prompt; waiting through a launch can take twice this; zero disables")
@@ -397,6 +399,7 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		SessionNew:       flags.sessionNew,
 		SessionNewArgs:   strings.Fields(flags.sessionNewArgs),
 		MaxWaitMS:        flags.maxWait,
+		AppOnly:          flags.appOnly,
 	}
 	if flags.app {
 		socket := flags.hcSocket

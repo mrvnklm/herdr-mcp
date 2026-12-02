@@ -48,6 +48,9 @@ const (
 	appMaxPromptRunes = 8000
 )
 
+// appOnlyInstructions replace all others under --app-only, when no herdr terminal panes exist.
+const appOnlyInstructions = `This server reaches the user's Claude Code sessions in the herdr desktop app (herdr-core) with five tools: app_list, app_get, app_read, app_wait, app_prompt. Targets look like t1w. Start with app_list; when the user names a session, match it by folder or title.`
+
 const appInstructions = `
 
 Sessions of the herdr desktop app run in herdr-core and are reached only with the app_* tools: app_list, app_get, app_read, app_wait, app_prompt. Their targets look like t1w. The agent_* and session_* tools reach only herdr terminal panes, whose targets look like w1:p2. When the user names a session, look in both lists.`
