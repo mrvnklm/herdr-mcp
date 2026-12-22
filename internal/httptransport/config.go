@@ -41,11 +41,11 @@ type Config struct {
 	// AccessAllowedServiceTokens is a comma-separated list of Access service
 	// token client IDs admitted next to the listed emails.
 	AccessAllowedServiceTokens string
-	LookupEnv           func(string) (string, bool)
-	BearerFileSet       bool
-	TLSSet              bool
-	Explicit            map[string]bool
-	RequireAuth         bool
+	LookupEnv                  func(string) (string, bool)
+	BearerFileSet              bool
+	TLSSet                     bool
+	Explicit                   map[string]bool
+	RequireAuth                bool
 }
 
 // Transport is immutable after startup. Credential and certificate rotation
