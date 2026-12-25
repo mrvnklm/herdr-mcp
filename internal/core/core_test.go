@@ -255,7 +255,7 @@ func TestOnlyClaudeInTheForegroundCounts(t *testing.T) {
 func TestRunStartsInTheBackgroundWithoutAParent(t *testing.T) {
 	var calls [][]string
 	client := NewWithRunner(recordingRunner(`{"address":"t9","state":"live"}`, &calls))
-	address, err := client.Run(context.Background(), "/work", []string{"a=1", "b=2"}, "zsh", "-lic", "exec claude")
+	address, err := client.Run(context.Background(), "", "/work", []string{"a=1", "b=2"}, "zsh", "-lic", "exec claude")
 	if err != nil || address != "t9" {
 		t.Fatalf("address = %q, err = %v", address, err)
 	}
@@ -269,7 +269,7 @@ func TestRunStartsInTheBackgroundWithoutAParent(t *testing.T) {
 func TestRunRefusesAnAnswerWithoutAnAddress(t *testing.T) {
 	var calls [][]string
 	for _, answer := range []string{`{}`, `{"address":"vps/t9"}`} {
-		if _, err := NewWithRunner(recordingRunner(answer, &calls)).Run(context.Background(), "/work", nil, "zsh"); err == nil {
+		if _, err := NewWithRunner(recordingRunner(answer, &calls)).Run(context.Background(), "", "/work", nil, "zsh"); err == nil {
 			t.Fatalf("%s accepted", answer)
 		}
 	}

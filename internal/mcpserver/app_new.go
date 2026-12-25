@@ -38,12 +38,12 @@ const appNewInstructions = " app_new starts a further Claude Code session beside
 
 func (s *Server) registerAppNew() {
 	s.addAppTool(appNewTool, "agent.start",
-		fmt.Sprintf("Start a new Claude Code session in the herdr desktop app, in a new tab beside a running Claude session and in the same directory. The running session is not touched. Only when the user asks for a new session; at most %d per hour. It starts without a prompt, but starting it already runs the hooks and MCP servers configured in that directory. Once it is ready, send the first prompt with app_prompt. Input: target (the running session) from app_list. Returns the target of the new session.", appNewPerHour),
+		fmt.Sprintf("Start a new Claude Code session in the herdr desktop app, in a new tab beside a running Claude session, on the same machine and in the same directory. The running session is not touched. Only when the user asks for a new session; at most %d per hour. It starts without a prompt, but starting it already runs the hooks and MCP servers configured in that directory. Once it is ready, send the first prompt with app_prompt. Input: target (the running session) from app_list. Returns the target of the new session.", appNewPerHour),
 		appSchema(map[string]any{"target": appTargetSchema}, "target"), s.appNew)
 }
 
 func (s *Server) appNew(ctx context.Context, arguments json.RawMessage) *mcp.CallToolResult {
-	decoded, err := decodeAppArguments(appNewTool, arguments, "target")
+	decoded, err := s.decodeAppArguments(appNewTool, arguments, "target")
 	if err != nil {
 		return errorResult(appNewTool, err)
 	}
@@ -68,7 +68,7 @@ func (s *Server) appNew(ctx context.Context, arguments json.RawMessage) *mcp.Cal
 	_, _ = rand.Read(tab) // never fails (crypto/rand, Go 1.24)
 	// The login shell gives Claude the PATH and environment of a terminal the
 	// user opens; exec leaves no shell behind that a prompt could reach.
-	address, err := s.core.Run(start, cwd,
+	address, err := s.core.Run(start, core.MachineOf(decoded.Target), cwd,
 		[]string{"herdr.space=" + space, "herdr.tab=tb" + hex.EncodeToString(tab)},
 		"zsh", "-lic", "exec claude")
 	if err != nil {

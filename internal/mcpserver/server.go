@@ -165,6 +165,10 @@ func serverInstructions(options Options) string {
 	if options.AppNew {
 		text += appNewInstructions
 	}
+	if options.Core != nil && len(options.Core.Machines()) > 0 {
+		machines := options.Core.Machines()
+		text += fmt.Sprintf(appMachinesInstructions, machines[0], strings.Join(machines, ", "))
+	}
 	return text
 }
 

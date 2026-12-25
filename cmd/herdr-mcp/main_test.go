@@ -71,6 +71,13 @@ func TestServeRejectsConfigurationBeforeHerdr(t *testing.T) {
 	}
 }
 
+// Without --app the machines would silently do nothing.
+func TestAppMachinesNeedTheApp(t *testing.T) {
+	if _, err := buildRuntime(context.Background(), commonFlags{appMachines: "laptop"}, true); err == nil || !strings.Contains(err.Error(), "--app-machines needs --app") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestHTTPFlagsDoNotAcceptCredentialValues(t *testing.T) {
 	flags := flag.NewFlagSet("test", flag.ContinueOnError)
 	cfg, hosts := addHTTPFlags(flags, "127.0.0.1:8091")

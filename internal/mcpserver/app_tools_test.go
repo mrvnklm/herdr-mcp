@@ -29,6 +29,9 @@ type fakeCore struct {
 	// started holds the successive hc get answers for t9, the terminal "run"
 	// starts; the last one repeats.
 	started []string
+	// startedAt replaces t9 as that terminal's address.
+	startedAt string
+	getError  error
 }
 
 func (f *fakeCore) run(_ context.Context, args ...string) ([]byte, error) {
@@ -36,6 +39,10 @@ func (f *fakeCore) run(_ context.Context, args ...string) ([]byte, error) {
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, append([]string(nil), args...))
 	target := args[len(args)-1]
+	startedAt := f.startedAt
+	if startedAt == "" {
+		startedAt = "t9"
+	}
 	switch args[0] {
 	case "ls":
 		return []byte(f.list), nil
@@ -43,11 +50,14 @@ func (f *fakeCore) run(_ context.Context, args ...string) ([]byte, error) {
 		if f.runError != nil {
 			return nil, f.runError
 		}
-		return []byte(`{"address":"t9","agent":"zsh","state":"live","turn":0}`), nil
+		return []byte(fmt.Sprintf(`{"address":%q,"agent":"zsh","state":"live","turn":0}`, startedAt)), nil
 	case "rm":
 		return []byte(`{"removed":"t9"}`), nil
 	case "get":
-		if target == "t9" && len(f.started) > 0 {
+		if f.getError != nil {
+			return nil, f.getError
+		}
+		if target == startedAt && len(f.started) > 0 {
 			answer := f.started[0]
 			if len(f.started) > 1 {
 				f.started = f.started[1:]
@@ -253,6 +263,20 @@ func TestAppPromptSaysWhetherTextMayHaveArrived(t *testing.T) {
 }
 
 // A successful prompt leaves a log line, without the prompt itself.
+// Right after app_new the screen can still change; hc then types nothing and
+// says so, which makes a second try safe.
+func TestAppPromptSaysWhenASessionIsStillStarting(t *testing.T) {
+	fake := &fakeCore{
+		terminals: map[string]string{"t1": appTerminal("t1", "idle")},
+		sendError: &core.Error{Kind: "unavailable", Message: "t1 is still starting: its output has not settled", Hint: "nothing was typed; check `hc read t1`, then retry"},
+	}
+	result := callSessionTool(t, connectTestClient(t, newAppServer(t, fake, Options{})), appPromptTool, map[string]any{"target": "t1", "text": "hello"})
+	text := allText(result)
+	if !result.IsError || !strings.Contains(text, "Nothing was sent") || !strings.Contains(text, "once more") || strings.Contains(text, "may still have arrived") {
+		t.Fatalf("result = %s", text)
+	}
+}
+
 func TestAppPromptLogsWithoutTheText(t *testing.T) {
 	fake := &fakeCore{terminals: map[string]string{"t1": appTerminal("t1", "idle")}}
 	server := newAppServer(t, fake, Options{})

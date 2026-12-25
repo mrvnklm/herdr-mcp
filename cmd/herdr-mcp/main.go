@@ -55,6 +55,7 @@ type commonFlags struct {
 	app             bool
 	appOnly         bool
 	appNew          bool
+	appMachines     string
 	hcBinary        string
 	hcSocket        string
 	maxWait         int
@@ -318,6 +319,7 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 	flags.BoolVar(&common.app, "app", envBool("HERDR_MCP_APP", false), "add app_list, app_get, app_read, app_wait and app_prompt for the sessions of the herdr desktop app, reached through herdr-core's hc command line")
 	flags.BoolVar(&common.appOnly, "app-only", envBool("HERDR_MCP_APP_ONLY", false), "with --app: expose only the app_* tools, no Herdr socket tools (for a setup without the herdr terminal UI)")
 	flags.BoolVar(&common.appNew, "app-new", envBool("HERDR_MCP_APP_NEW", false), "with --app: add app_new, which starts Claude Code in a new tab of the desktop app, beside a running Claude session and in its directory; at most 3 per hour")
+	flags.StringVar(&common.appMachines, "app-machines", os.Getenv("HERDR_MCP_APP_MACHINES"), "with --app: comma-separated machines of that herdr-core (hc machine ls) whose sessions the app_* tools reach too; every other machine stays out of reach")
 	flags.StringVar(&common.hcBinary, "hc-bin", envDefault("HERDR_MCP_HC_BIN", "herdr-core"), "herdr-core (hc) binary used by --app")
 	flags.StringVar(&common.hcSocket, "hc-socket", os.Getenv("HERDR_MCP_HC_SOCKET"), "herdr-core socket that must answer before --app calls hc (default: the HC_SESSION or default session under ~/.local/state/herdr-core); hc would otherwise start a new core")
 	flags.IntVar(&common.maxWait, "max-wait-ms", envInt("HERDR_MCP_MAX_WAIT_MS", 0), "fill in and cap timeout_ms on agent_wait and drop wait from agent_prompt; waiting through a launch can take twice this; zero disables")
@@ -333,6 +335,9 @@ func addCommonFlags(flags *flag.FlagSet) *commonFlags {
 // Herdr is not.
 func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtimeBundle, error) {
 	bundle := &runtimeBundle{}
+	if flags.appMachines != "" && !flags.app {
+		return nil, errors.New("--app-machines needs --app")
+	}
 
 	var schema *herdr.Schema
 	var err error
@@ -413,7 +418,7 @@ func buildRuntime(ctx context.Context, flags commonFlags, strict bool) (*runtime
 		if socketErr != nil {
 			bundle.Notes = append(bundle.Notes, fmt.Sprintf("app tools disabled: %v", socketErr))
 		} else {
-			options.Core = core.New(flags.hcBinary, socket)
+			options.Core = core.New(flags.hcBinary, socket, splitCSV(flags.appMachines)...)
 			bundle.Notes = append(bundle.Notes, fmt.Sprintf("app: app_* tools through %s on %s", flags.hcBinary, socket))
 		}
 	}

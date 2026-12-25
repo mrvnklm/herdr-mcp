@@ -59,9 +59,12 @@ Sessions of the herdr desktop app run in herdr-core and are reached only with th
 
 const appPromptSentNote = "Prompt sent without waiting; agents often take several minutes. Tell the user it is running and stop here. When the user asks for the result, check app_get for the status and app_read for the answer. Do not poll."
 
+// appMachinesInstructions follows when the operator allowed other machines.
+const appMachinesInstructions = ` Sessions on another machine have its name in front, such as %s/t1w; a target without a name is on the machine this server runs on. Allowed machines: %s. One that sleeps or is offline is missing from the sessions until it is back; app_list says so.`
+
 var appTargetSchema = map[string]any{
 	"type":        "string",
-	"description": "Terminal address from app_list, such as t1w.",
+	"description": "Terminal address exactly as app_list gives it, such as t1w.",
 }
 
 func appSchema(properties map[string]any, required ...string) map[string]any {
@@ -82,7 +85,7 @@ func appSchema(properties map[string]any, required ...string) map[string]any {
 // not apply to them.
 func (s *Server) registerAppTools() {
 	s.addAppTool(appListTool, "agent.list",
-		"List the coding agent sessions in the herdr desktop app (herdr-core), with target, status (idle, working, blocked, done, error), place in the app (space / tab) and directory. These are not in agent_list.",
+		"List the coding agent sessions in the herdr desktop app (herdr-core), with target, status (idle, working, blocked, done, error), place in the app (space / tab) and directory. These are not in agent_list. A session on another machine has that machine's name in its target, such as laptop/t1w; machines, when present, says which of them are reachable.",
 		appSchema(map[string]any{}), s.appList)
 	s.addAppTool(appGetTool, "agent.get",
 		"Show one herdr desktop app session: status, what it is waiting for, place in the app, title and directory. Input: target from app_list.",
@@ -136,8 +139,8 @@ type appArguments struct {
 }
 
 // decodeAppArguments rejects unknown fields and any target that is not a
-// plain local terminal address, before hc is called at all.
-func decodeAppArguments(tool string, arguments json.RawMessage, allowed ...string) (appArguments, error) {
+// terminal address here or on an allowed machine, before hc is called at all.
+func (s *Server) decodeAppArguments(tool string, arguments json.RawMessage, allowed ...string) (appArguments, error) {
 	var decoded appArguments
 	var raw map[string]json.RawMessage
 	if len(bytes.TrimSpace(arguments)) == 0 {
@@ -155,7 +158,7 @@ func decodeAppArguments(tool string, arguments json.RawMessage, allowed ...strin
 	if err := decoder.Decode(&decoded); err != nil {
 		return decoded, fmt.Errorf("%s: %v", tool, err)
 	}
-	if contains(allowed, "target") && !core.AddressPattern.MatchString(decoded.Target) {
+	if contains(allowed, "target") && s.core.CheckAddress(decoded.Target) != nil {
 		return decoded, errors.New("target must be exactly one terminal address from app_list, such as t1w.")
 	}
 	return decoded, nil
@@ -182,18 +185,18 @@ type appSession struct {
 }
 
 func (s *Server) appList(ctx context.Context, arguments json.RawMessage) *mcp.CallToolResult {
-	if _, err := decodeAppArguments(appListTool, arguments); err != nil {
+	if _, err := s.decodeAppArguments(appListTool, arguments); err != nil {
 		return errorResult(appListTool, err)
 	}
-	entries, err := s.core.List(ctx)
+	listing, err := s.core.List(ctx)
 	if err != nil {
 		return errorResult(appListTool, fmt.Errorf("herdr-core did not list its sessions: %w", err))
 	}
 	sessions := []appSession{}
-	for _, entry := range entries {
+	for _, entry := range listing.Terminals {
 		// A terminal without an agent status is a plain program or shell:
 		// nothing app_prompt may type into, so it is not listed either.
-		if entry.State != "live" || entry.Status == "" || !core.AddressPattern.MatchString(entry.Address) {
+		if entry.State != "live" || entry.Status == "" {
 			continue
 		}
 		sessions = append(sessions, appSession{
@@ -201,12 +204,27 @@ func (s *Server) appList(ctx context.Context, arguments json.RawMessage) *mcp.Ca
 			Where: entry.Where, Cwd: entry.Cwd, Turn: entry.Turn,
 		})
 	}
-	sort.SliceStable(sessions, func(i, j int) bool { return sessions[i].Where < sessions[j].Where })
-	return appJSONResult(map[string]any{"sessions": sessions})
+	sort.SliceStable(sessions, func(i, j int) bool {
+		if a, b := core.MachineOf(sessions[i].Target), core.MachineOf(sessions[j].Target); a != b {
+			return a < b
+		}
+		return sessions[i].Where < sessions[j].Where
+	})
+	payload := map[string]any{"sessions": sessions}
+	if len(listing.Machines) > 0 {
+		payload["machines"] = listing.Machines
+	}
+	result := appJSONResult(payload)
+	for _, machine := range listing.Machines {
+		if machine.State != "connected" {
+			result.Content = append(result.Content, &mcp.TextContent{Text: fmt.Sprintf("%s is %s, probably asleep or offline. Its sessions are missing from this list, not ended.", machine.Name, machine.State)})
+		}
+	}
+	return result
 }
 
 func (s *Server) appGet(ctx context.Context, arguments json.RawMessage) *mcp.CallToolResult {
-	decoded, err := decodeAppArguments(appGetTool, arguments, "target")
+	decoded, err := s.decodeAppArguments(appGetTool, arguments, "target")
 	if err != nil {
 		return errorResult(appGetTool, err)
 	}
@@ -235,7 +253,7 @@ func sessionFromTerminal(terminal core.Terminal) appSession {
 }
 
 func (s *Server) appRead(ctx context.Context, arguments json.RawMessage) *mcp.CallToolResult {
-	decoded, err := decodeAppArguments(appReadTool, arguments, "target", "lines")
+	decoded, err := s.decodeAppArguments(appReadTool, arguments, "target", "lines")
 	if err != nil {
 		return errorResult(appReadTool, err)
 	}
@@ -276,7 +294,7 @@ func (s *Server) appMaxLines() int {
 }
 
 func (s *Server) appWait(ctx context.Context, arguments json.RawMessage) *mcp.CallToolResult {
-	decoded, err := decodeAppArguments(appWaitTool, arguments, "target")
+	decoded, err := s.decodeAppArguments(appWaitTool, arguments, "target")
 	if err != nil {
 		return errorResult(appWaitTool, err)
 	}
@@ -317,7 +335,7 @@ func appWaitNote(result core.WaitResult) string {
 }
 
 func (s *Server) appPrompt(ctx context.Context, arguments json.RawMessage) *mcp.CallToolResult {
-	decoded, err := decodeAppArguments(appPromptTool, arguments, "target", "text")
+	decoded, err := s.decodeAppArguments(appPromptTool, arguments, "target", "text")
 	if err != nil {
 		return errorResult(appPromptTool, err)
 	}
@@ -365,6 +383,8 @@ func (s *Server) appPrompt(ctx context.Context, arguments json.RawMessage) *mcp.
 		case errors.Is(err, context.DeadlineExceeded):
 			s.logLine("tool %s timed out sending %d characters to %s", appPromptTool, utf8.RuneCountInString(text), decoded.Target)
 			return errorResult(appPromptTool, fmt.Errorf("herdr-core did not confirm in time; the prompt to %s is probably still being delivered (a half-typed draft can hold it for up to a minute). Do not send it again. Tell the user and check app_read in a minute.", decoded.Target))
+		case core.Kind(err) == "unavailable" && strings.Contains(err.Error(), "nothing was typed"):
+			return errorResult(appPromptTool, fmt.Errorf("%s is still starting. Nothing was sent; wait about 10 seconds and send it once more.", decoded.Target))
 		case contains([]string{"blocked", "status_mismatch", "finished", "not_found"}, core.Kind(err)):
 			return errorResult(appPromptTool, fmt.Errorf("Nothing was sent to %s: %v. Tell the user instead of retrying.", decoded.Target, err))
 		}
@@ -448,6 +468,10 @@ func appCoreError(target string, err error) error {
 		return fmt.Errorf("There is no session %s in the herdr desktop app; check app_list.", target)
 	case "finished":
 		return fmt.Errorf("%s has finished; it is no longer a running session.", target)
+	}
+	// hc's own message names the ssh target, which is nobody's business here.
+	if machine := core.MachineOf(target); machine != "" && contains([]string{"unavailable", "machine_unknown"}, core.Kind(err)) {
+		return fmt.Errorf("%s does not answer right now, probably asleep or offline; app_list shows when it is back. Tell the user.", machine)
 	}
 	return fmt.Errorf("herdr-core did not answer for %s: %w", target, err)
 }

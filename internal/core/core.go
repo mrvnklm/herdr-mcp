@@ -17,15 +17,17 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// AddressPattern is the only target form accepted: a local terminal address
-// such as t1w. Names and machine/t7 forms are refused, so a call cannot reach
-// another machine or a terminal picked by a guessable name.
-var AddressPattern = regexp.MustCompile(`^t[0-9a-z]{1,8}$`)
+// addressPattern is the only target form accepted: a terminal address such as
+// t1w, on another machine laptop/t1w. Names are refused, so a call cannot
+// reach a terminal picked by a guessable name; so is every machine the
+// operator did not name.
+var addressPattern = regexp.MustCompile(`^t[0-9a-z]{1,8}$`)
 
 const (
 	// callTimeout bounds every hc call except wait, which gets its own wait
@@ -50,16 +52,18 @@ type Runner func(ctx context.Context, args ...string) ([]byte, error)
 
 // Client talks to one herdr-core through Runner.
 type Client struct {
-	run   Runner
-	slots chan struct{}
+	run      Runner
+	slots    chan struct{}
+	machines []string
 }
 
 // New returns a client for the hc binary at path. Every call first checks
 // that a core listens on socket: hc starts a fresh core of its own when none
 // answers (measured 2026-11-19, even for "hc server status"), and a call
-// through this bridge must never start a server.
-func New(path, socket string) *Client {
-	return NewWithRunner(requireCore(socket, execRunner(path, socket)))
+// through this bridge must never start a server. machines are the other
+// machines of that core (hc machine ls) the client may reach.
+func New(path, socket string, machines ...string) *Client {
+	return NewWithRunner(requireCore(socket, execRunner(path, socket)), machines...)
 }
 
 // DefaultSocket is where hc's default session listens: the HC_SESSION
@@ -95,8 +99,20 @@ func requireCore(socket string, next Runner) Runner {
 }
 
 // NewWithRunner returns a client that calls run instead of a binary.
-func NewWithRunner(run Runner) *Client {
-	return &Client{run: run, slots: make(chan struct{}, maxCalls)}
+func NewWithRunner(run Runner, machines ...string) *Client {
+	return &Client{run: run, slots: make(chan struct{}, maxCalls), machines: machines}
+}
+
+// Machines returns the other machines this client may reach.
+func (c *Client) Machines() []string { return c.machines }
+
+// MachineOf returns the machine in an address, "" for the core's own.
+func MachineOf(address string) string {
+	machine, _, remote := strings.Cut(address, "/")
+	if !remote {
+		return ""
+	}
+	return machine
 }
 
 // Error is an error hc reported itself, such as not_found or blocked.
@@ -211,21 +227,48 @@ type SendResult struct {
 	Turn    int     `json:"turn"`
 }
 
-// List returns the live terminals.
-func (c *Client) List(ctx context.Context) ([]Entry, error) {
-	var answer struct {
-		Terminals []Entry `json:"terminals"`
-	}
+// Machine is another machine and hc's line to it: connected, connecting or
+// unreachable. hc's reason is left out, it holds the ssh target.
+type Machine struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+}
+
+// Listing is the answer of hc ls.
+type Listing struct {
+	Terminals []Entry   `json:"terminals"`
+	Machines  []Machine `json:"machines"`
+}
+
+// List returns the live terminals here and on the allowed machines, and the
+// state of each of those. hc waits up to 3 s for a machine that hangs and
+// answers without its terminals (measured 2026-12-25, 0.1.21).
+func (c *Client) List(ctx context.Context) (Listing, error) {
+	var answer, listing Listing
 	if err := c.call(ctx, callTimeout, &answer, "ls", "--json"); err != nil {
-		return nil, err
+		return listing, err
 	}
-	return answer.Terminals, nil
+	for _, entry := range answer.Terminals {
+		if c.CheckAddress(entry.Address) == nil {
+			listing.Terminals = append(listing.Terminals, entry)
+		}
+	}
+	for _, name := range c.machines {
+		machine := Machine{Name: name, State: "not added to hc"}
+		for _, known := range answer.Machines {
+			if known.Name == name {
+				machine.State = known.State
+			}
+		}
+		listing.Machines = append(listing.Machines, machine)
+	}
+	return listing, nil
 }
 
 // Get returns one terminal.
 func (c *Client) Get(ctx context.Context, address string) (Terminal, error) {
 	var terminal Terminal
-	if err := checkAddress(address); err != nil {
+	if err := c.CheckAddress(address); err != nil {
 		return terminal, err
 	}
 	err := c.call(ctx, callTimeout, &terminal, "get", "--json", "--", address)
@@ -235,7 +278,7 @@ func (c *Client) Get(ctx context.Context, address string) (Terminal, error) {
 // Read returns the screen plus lines of history.
 func (c *Client) Read(ctx context.Context, address string, lines int) (Screen, error) {
 	var screen Screen
-	if err := checkAddress(address); err != nil {
+	if err := c.CheckAddress(address); err != nil {
 		return screen, err
 	}
 	if lines < 0 {
@@ -248,7 +291,7 @@ func (c *Client) Read(ctx context.Context, address string, lines int) (Screen, e
 // Wait waits up to wait for the terminal to stop working.
 func (c *Client) Wait(ctx context.Context, address string, wait time.Duration) (WaitResult, error) {
 	var result WaitResult
-	if err := checkAddress(address); err != nil {
+	if err := c.CheckAddress(address); err != nil {
 		return result, err
 	}
 	seconds := strconv.FormatFloat(wait.Seconds(), 'f', 3, 64)
@@ -261,7 +304,7 @@ func (c *Client) Wait(ctx context.Context, address string, wait time.Duration) (
 // which this client never passes.
 func (c *Client) Send(ctx context.Context, address, text string, onlyIfIdle bool) (SendResult, error) {
 	var result SendResult
-	if err := checkAddress(address); err != nil {
+	if err := c.CheckAddress(address); err != nil {
 		return result, err
 	}
 	args := []string{"send", "--json"}
@@ -274,9 +317,16 @@ func (c *Client) Send(ctx context.Context, address, text string, onlyIfIdle bool
 }
 
 // Run starts argv in a new terminal that belongs to nobody and returns its
-// address. argv comes from this program, never from a caller.
-func (c *Client) Run(ctx context.Context, cwd string, labels []string, argv ...string) (string, error) {
+// address. machine is "" for the core's own. argv comes from this program,
+// never from a caller.
+func (c *Client) Run(ctx context.Context, machine, cwd string, labels []string, argv ...string) (string, error) {
 	args := []string{"run", "--json", "--bg", "--keep", "--no-parent", "--cwd", cwd}
+	if machine != "" {
+		if !slices.Contains(c.machines, machine) {
+			return "", fmt.Errorf("machine %q is not allowed here", machine)
+		}
+		args = append(args, "--on", machine)
+	}
 	for _, label := range labels {
 		args = append(args, "--label", label)
 	}
@@ -287,19 +337,24 @@ func (c *Client) Run(ctx context.Context, cwd string, labels []string, argv ...s
 	if err := c.call(ctx, callTimeout, &started, args...); err != nil {
 		return "", err
 	}
-	return started.Address, checkAddress(started.Address)
+	return started.Address, c.CheckAddress(started.Address)
 }
 
 // Remove drops a finished terminal; hc refuses one that still runs.
 func (c *Client) Remove(ctx context.Context, address string) error {
-	if err := checkAddress(address); err != nil {
+	if err := c.CheckAddress(address); err != nil {
 		return err
 	}
 	return c.call(ctx, callTimeout, nil, "rm", "--json", "--", address)
 }
 
-func checkAddress(address string) error {
-	if !AddressPattern.MatchString(address) {
+// CheckAddress accepts a terminal of this core or of an allowed machine.
+func (c *Client) CheckAddress(address string) error {
+	machine, terminal, remote := strings.Cut(address, "/")
+	if !remote {
+		terminal = address
+	}
+	if !addressPattern.MatchString(terminal) || (remote && !slices.Contains(c.machines, machine)) {
 		return fmt.Errorf("target must be a terminal address such as t1w, not %q", address)
 	}
 	return nil
