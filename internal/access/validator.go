@@ -37,16 +37,21 @@ type Validator struct {
 	// list can never read as "everyone may in".
 	restrictEmails bool
 	allowedEmails  map[string]bool
+	// allowedServiceTokens holds Access service token client IDs. They only
+	// count for an assertion without an email.
+	allowedServiceTokens map[string]bool
 
 	mu      sync.Mutex
 	keys    map[string]*rsa.PublicKey
 	expires time.Time
 }
 
-// accessClaims adds the identity claim Access sets for a signed-in user.
+// accessClaims adds the identity claims Access sets: the email for a signed-in
+// user, the client ID as common name for a service token.
 type accessClaims struct {
 	jwt.RegisteredClaims
-	Email string `json:"email"`
+	Email      string `json:"email"`
+	CommonName string `json:"common_name"`
 }
 
 type jwksDocument struct {
@@ -106,6 +111,26 @@ func (v *Validator) RestrictEmails(emails []string) error {
 	return nil
 }
 
+// AllowServiceTokens additionally admits the Access service tokens with these
+// client IDs, which carry no email. Without an email allow-list every identity
+// passes anyway, so the list would only look like a restriction.
+func (v *Validator) AllowServiceTokens(clientIDs []string) error {
+	if !v.restrictEmails {
+		return fmt.Errorf("the Cloudflare Access service token allow-list requires an email allow-list")
+	}
+	allowed := make(map[string]bool, len(clientIDs))
+	for _, id := range clientIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			allowed[id] = true
+		}
+	}
+	if len(allowed) == 0 {
+		return fmt.Errorf("the Cloudflare Access service token allow-list is empty")
+	}
+	v.allowedServiceTokens = allowed
+	return nil
+}
+
 func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
@@ -159,6 +184,9 @@ func (v *Validator) Validate(ctx context.Context, assertion string) error {
 	if v.restrictEmails {
 		email := normalizeEmail(claims.Email)
 		if email == "" {
+			if v.allowedServiceTokens[claims.CommonName] {
+				return nil
+			}
 			return fmt.Errorf("email claim missing")
 		}
 		if !v.allowedEmails[email] {

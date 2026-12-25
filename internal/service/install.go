@@ -183,7 +183,7 @@ var httpEnvironmentKeys = []string{
 	"HERDR_MCP_LISTEN", "HERDR_MCP_ALLOW_PRIVATE", "HERDR_MCP_BEARER_TOKEN_FILE",
 	"HERDR_MCP_BEARER_TOKEN", "HERDR_MCP_TLS_CERT_FILE", "HERDR_MCP_TLS_KEY_FILE",
 	"HERDR_MCP_ALLOWED_HOSTS", "CF_ACCESS_TEAM_DOMAIN", "CF_ACCESS_AUD",
-	"CF_ACCESS_ALLOWED_EMAILS",
+	"CF_ACCESS_ALLOWED_EMAILS", "CF_ACCESS_ALLOWED_SERVICE_TOKENS",
 }
 
 func serviceEnvironment(path string) (map[string]string, error) {
@@ -278,6 +278,7 @@ func resolveHTTP(options Options, envPath string) (httptransport.Config, error) 
 		{"CF_ACCESS_TEAM_DOMAIN", "access-team-domain", &c.AccessTeam},
 		{"CF_ACCESS_AUD", "access-aud", &c.AccessAudience},
 		{"CF_ACCESS_ALLOWED_EMAILS", "access-allowed-emails", &c.AccessAllowedEmails},
+		{"CF_ACCESS_ALLOWED_SERVICE_TOKENS", "access-allowed-service-tokens", &c.AccessAllowedServiceTokens},
 		{"HERDR_MCP_ALLOWED_HOSTS", "allowed-hosts", &options.AllowedHosts},
 	} {
 		if !c.Explicit[item.flag] && *item.target == "" {
@@ -401,6 +402,7 @@ func unitBody(result Result, herdrBinary, listen string, configs ...httptranspor
 			{"--access-team-domain", c.AccessTeam},
 			{"--access-aud", c.AccessAudience},
 			{"--access-allowed-emails", c.AccessAllowedEmails},
+			{"--access-allowed-service-tokens", c.AccessAllowedServiceTokens},
 		} {
 			if c.Explicit[strings.TrimPrefix(item.flag, "--")] || item.value != "" {
 				arguments += " " + item.flag + " " + quote(item.value)

@@ -38,6 +38,9 @@ type Config struct {
 	// claim. Once set it can only ever narrow access: an empty list or a
 	// transport without Access is a startup error.
 	AccessAllowedEmails string
+	// AccessAllowedServiceTokens is a comma-separated list of Access service
+	// token client IDs admitted next to the listed emails.
+	AccessAllowedServiceTokens string
 	LookupEnv           func(string) (string, bool)
 	BearerFileSet       bool
 	TLSSet              bool
@@ -98,6 +101,15 @@ func New(c Config) (*Transport, error) {
 			return nil, fmt.Errorf("--access-allowed-emails requires Cloudflare Access configuration")
 		}
 		if err := t.access.RestrictEmails(strings.Split(c.AccessAllowedEmails, ",")); err != nil {
+			return nil, err
+		}
+	}
+	_, serviceTokensInEnv := c.LookupEnv("CF_ACCESS_ALLOWED_SERVICE_TOKENS")
+	if c.Explicit["access-allowed-service-tokens"] || serviceTokensInEnv || c.AccessAllowedServiceTokens != "" {
+		if t.access == nil {
+			return nil, fmt.Errorf("--access-allowed-service-tokens requires Cloudflare Access configuration")
+		}
+		if err := t.access.AllowServiceTokens(strings.Split(c.AccessAllowedServiceTokens, ",")); err != nil {
 			return nil, err
 		}
 	}

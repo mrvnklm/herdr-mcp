@@ -88,6 +88,63 @@ func TestRestrictEmailsAcceptsListedAddressOnly(t *testing.T) {
 	}
 }
 
+func (f *emailFixture) signServiceToken(t *testing.T, commonName, email string) string {
+	t.Helper()
+	token := jwt.NewWithClaims(jwt.SigningMethodRS256, accessClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    f.issuer,
+			Audience:  jwt.ClaimStrings{"aud"},
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+		},
+		Email:      email,
+		CommonName: commonName,
+	})
+	token.Header["kid"] = "key-1"
+	signed, err := token.SignedString(f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signed
+}
+
+func TestAllowServiceTokensAcceptsListedClientOnly(t *testing.T) {
+	fixture := newEmailFixture(t)
+	if err := fixture.validator.RestrictEmails([]string{"a@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	listed := fixture.signServiceToken(t, "listed.access", "")
+	if err := fixture.validator.Validate(context.Background(), listed); err == nil {
+		t.Fatal("service token accepted before it was listed")
+	}
+	if err := fixture.validator.AllowServiceTokens([]string{" listed.access ", ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fixture.validator.Validate(context.Background(), listed); err != nil {
+		t.Fatalf("listed service token rejected: %v", err)
+	}
+	if err := fixture.validator.Validate(context.Background(), fixture.sign(t, fixture.key, "a@example.com")); err != nil {
+		t.Fatalf("listed email rejected: %v", err)
+	}
+	for name, assertion := range map[string]string{
+		"other client":                 fixture.signServiceToken(t, "other.access", ""),
+		"no identity":                  fixture.signServiceToken(t, "", ""),
+		"listed client, foreign email": fixture.signServiceToken(t, "listed.access", "other@example.com"),
+	} {
+		if err := fixture.validator.Validate(context.Background(), assertion); err == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+}
+
+func TestAllowServiceTokensFailsClosed(t *testing.T) {
+	if err := (&Validator{}).AllowServiceTokens([]string{"listed.access"}); err == nil {
+		t.Fatal("accepted without an email allow-list, where every identity passes anyway")
+	}
+	if err := (&Validator{restrictEmails: true}).AllowServiceTokens([]string{" ", ""}); err == nil {
+		t.Fatal("empty list accepted")
+	}
+}
+
 func TestRestrictEmailsStillVerifiesTheSignature(t *testing.T) {
 	fixture := newEmailFixture(t)
 	if err := fixture.validator.RestrictEmails([]string{"a@example.com"}); err != nil {

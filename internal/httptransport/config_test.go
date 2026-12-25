@@ -418,6 +418,17 @@ func TestAccessAllowedEmailsFailsClosedAtStartup(t *testing.T) {
 		t.Fatal("explicitly empty flag accepted")
 	}
 
+	serviceToken := allowed
+	serviceToken.AccessAllowedServiceTokens = "listed.access"
+	if _, err := New(serviceToken); err != nil {
+		t.Fatal(err)
+	}
+	serviceTokenOnly := withAccess
+	serviceTokenOnly.AccessAllowedServiceTokens = "listed.access"
+	if _, err := New(serviceTokenOnly); err == nil {
+		t.Fatal("service token allow-list without an email allow-list accepted")
+	}
+
 	withoutAccess := Config{Listen: "127.0.0.1:8091", AccessAllowedEmails: "a@example.com", LookupEnv: noEnv}
 	if _, err := New(withoutAccess); err == nil {
 		t.Fatal("allow-list without Access configuration accepted")
