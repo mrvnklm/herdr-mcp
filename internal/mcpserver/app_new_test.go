@@ -254,6 +254,24 @@ func TestAppNewReportsAClaudeKilledWhileStarting(t *testing.T) {
 }
 
 // Once hc runs, a hang-up no longer stops the start; before that it does.
+func TestAppNewSeesAStartThroughForACallerWhoHungUp(t *testing.T) {
+	fake := &fakeCore{}
+	server := newAppNewServer(t, fake)
+	ctx, cancel := context.WithCancel(context.Background())
+	server.core = core.NewWithRunner(func(ctx context.Context, args ...string) ([]byte, error) {
+		if args[0] == "run" {
+			cancel()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return fake.run(ctx, args...)
+	})
+	if result := server.appNew(ctx, []byte(`{"target":"t1"}`)); result.IsError || !strings.Contains(allText(result), "is ready") {
+		t.Fatalf("result = %s", allText(result))
+	}
+}
+
 func TestAppNewStartsNothingForACallerWhoHungUp(t *testing.T) {
 	fake := &fakeCore{}
 	server := newAppNewServer(t, fake)
