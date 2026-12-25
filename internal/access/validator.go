@@ -7,6 +7,7 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -24,7 +25,15 @@ const (
 	assertionHeader = "Cf-Access-Jwt-Assertion"
 	maxJWKSBytes    = 1 << 20
 	keyCacheTTL     = time.Hour
+	// Access rotates its signing keys every few weeks and keeps publishing the
+	// previous one for days, so known keys stay good through a certs outage.
+	keyMaxAge     = 24 * time.Hour
+	keyRetryAfter = time.Minute
 )
+
+// errKeysUnavailable marks an assertion that could not be checked, as opposed
+// to one that was checked and is invalid.
+var errKeysUnavailable = errors.New("Access signing keys unavailable")
 
 // Validator verifies the signed identity assertion Cloudflare Access forwards.
 type Validator struct {
@@ -43,6 +52,7 @@ type Validator struct {
 
 	mu      sync.Mutex
 	keys    map[string]*rsa.PublicKey
+	fetched time.Time
 	expires time.Time
 }
 
@@ -148,6 +158,12 @@ func (v *Validator) Middleware(next http.Handler) http.Handler {
 				// The reason only; the assertion is a bearer credential.
 				log.Printf("access: rejected assertion: %v", err)
 			}
+			if errors.Is(err, errKeysUnavailable) {
+				// A 401 would tell the client to sign in again.
+				w.Header().Set("Retry-After", "60")
+				http.Error(w, "cannot verify the Cloudflare Access assertion right now", http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, "invalid Cloudflare Access assertion", http.StatusUnauthorized)
 			return
 		}
@@ -200,13 +216,17 @@ func (v *Validator) key(ctx context.Context, keyID string) (*rsa.PublicKey, erro
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	if time.Now().Before(v.expires) {
-		if key := v.keys[keyID]; key != nil {
-			return key, nil
-		}
+	known := v.keys[keyID]
+	if known != nil && time.Now().Before(v.expires) {
+		return known, nil
 	}
 	if err := v.refreshLocked(ctx); err != nil {
-		return nil, err
+		if known != nil && time.Since(v.fetched) < keyMaxAge {
+			log.Printf("access: keeping the known signing keys: %v", err)
+			v.expires = time.Now().Add(keyRetryAfter)
+			return known, nil
+		}
+		return nil, fmt.Errorf("%w: %w", errKeysUnavailable, err)
 	}
 	if key := v.keys[keyID]; key != nil {
 		return key, nil
@@ -215,7 +235,9 @@ func (v *Validator) key(ctx context.Context, keyID string) (*rsa.PublicKey, erro
 }
 
 func (v *Validator) refreshLocked(ctx context.Context) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, v.certsURL, nil)
+	// The keys are shared, so a caller that gives up must not look like an
+	// outage. The client's own timeout bounds the fetch.
+	request, err := http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodGet, v.certsURL, nil)
 	if err != nil {
 		return fmt.Errorf("build Access certs request: %w", err)
 	}
@@ -248,7 +270,8 @@ func (v *Validator) refreshLocked(ctx context.Context) error {
 		return fmt.Errorf("Access certs document contains no RSA signing keys")
 	}
 	v.keys = keys
-	v.expires = time.Now().Add(keyCacheTTL)
+	v.fetched = time.Now()
+	v.expires = v.fetched.Add(keyCacheTTL)
 	return nil
 }
 
