@@ -54,7 +54,7 @@ func (s *Server) appNew(ctx context.Context, arguments json.RawMessage) *mcp.Cal
 
 	source, err := s.core.Get(ctx, decoded.Target)
 	if err != nil {
-		return errorResult(appNewTool, appCoreError(decoded.Target, err))
+		return errorResult(appNewTool, fmt.Errorf("Nothing was started. %w", appCoreError(decoded.Target, err)))
 	}
 	space, cwd, err := appNewPlace(source)
 	if err != nil {
@@ -76,7 +76,7 @@ func (s *Server) appNew(ctx context.Context, arguments json.RawMessage) *mcp.Cal
 		if contains([]string{"spawn_failed", "invalid_params", "config"}, core.Kind(err)) {
 			return errorResult(appNewTool, fmt.Errorf("Nothing was started: %w. Tell the user instead of retrying.", err))
 		}
-		return errorResult(appNewTool, fmt.Errorf("herdr-core did not confirm the start (%w); a session may have started anyway. Do not try again; check app_list and tell the user.", err))
+		return errorResult(appNewTool, fmt.Errorf("herdr-core did not confirm the start (%w); a session may have started anyway. Do not try again; check app_list and tell the user.", lineError(decoded.Target, err)))
 	}
 	s.logLine("tool %s started %s beside %s", appNewTool, address, decoded.Target)
 	return s.appNewResult(start, address, source)

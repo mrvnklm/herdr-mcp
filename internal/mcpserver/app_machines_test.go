@@ -1,6 +1,8 @@
 package mcpserver
 
 import (
+	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -66,16 +68,78 @@ func TestAppPromptReachesAnAllowedMachine(t *testing.T) {
 	}
 }
 
-// A sleeping laptop is an everyday state, not a fault of herdr-core.
-func TestAppToolsSayThatAMachineIsOffline(t *testing.T) {
-	fake := &fakeCore{getError: &core.Error{Kind: "unavailable", Message: "laptop is unreachable: ssh me@laptop.internal: timed out"}}
-	session := connectTestClient(t, newAppMachineServer(t, fake, Options{}))
-	for tool, arguments := range map[string]map[string]any{
-		appGetTool:    {"target": "laptop/t1"},
-		appPromptTool: {"target": "laptop/t1", "text": "hello"},
+// A laptop that just fell asleep still counts as connected for about 45 s
+// (hc 0.1.21) while its sessions are already gone from the list.
+func TestAppListDoubtsAConnectedMachineWithoutSessions(t *testing.T) {
+	fake := &fakeCore{list: `{"machines":[{"name":"laptop","state":"connected"}],"terminals":[{"address":"t2","agent":"claude-code","state":"live","status":"done"}]}`}
+	text := allText(callSessionTool(t, connectTestClient(t, newAppMachineServer(t, fake, Options{})), appListTool, map[string]any{}))
+	if !strings.Contains(text, "laptop listed no sessions") || !strings.Contains(text, "do not report them as ended") {
+		t.Fatalf("result = %s", text)
+	}
+}
+
+// Asleep comes back on its own; these three need the user.
+func TestAppListNamesWhatTheUserHasToDo(t *testing.T) {
+	for state, want := range map[string]string{
+		"needs_login":  "hc machine login laptop",
+		"needs_update": "hc machine update laptop",
+		"":             "hc machine add",
 	} {
-		text := allText(callSessionTool(t, session, tool, arguments))
-		if !strings.Contains(text, "laptop does not answer") || strings.Contains(text, "laptop.internal") {
+		list := `{"machines":[{"name":"laptop","state":"` + state + `"}],"terminals":[]}`
+		if state == "" {
+			list = `{"machines":null,"terminals":[]}`
+		}
+		text := allText(callSessionTool(t, connectTestClient(t, newAppMachineServer(t, &fakeCore{list: list}, Options{})), appListTool, map[string]any{}))
+		if !strings.Contains(text, want) || strings.Contains(text, "asleep") {
+			t.Fatalf("%q: %s", state, text)
+		}
+	}
+}
+
+// hc says "unavailable" at once when it knows the line is down and nothing
+// at all, for longer than a call may take, while the line hangs.
+func TestAppToolsSayThatAMachineIsOffline(t *testing.T) {
+	for _, failure := range []error{
+		&core.Error{Kind: "unavailable", Message: "laptop is unreachable: cannot reach me@laptop.internal: timed out"},
+		fmt.Errorf("hc get did not answer in time: %w", context.DeadlineExceeded),
+	} {
+		session := connectTestClient(t, newAppMachineServer(t, &fakeCore{getError: failure}, Options{AppNew: true}))
+		for tool, want := range map[string]string{appGetTool: "", appPromptTool: "Nothing was sent", appNewTool: "Nothing was started"} {
+			arguments := map[string]any{"target": "laptop/t1"}
+			if tool == appPromptTool {
+				arguments["text"] = "hello"
+			}
+			text := allText(callSessionTool(t, session, tool, arguments))
+			if !strings.Contains(text, "laptop does not answer") || !strings.Contains(text, want) || strings.Contains(text, "laptop.internal") {
+				t.Fatalf("%s: %s", tool, text)
+			}
+		}
+	}
+}
+
+func TestAppGetSaysThatAMachineNeedsALogin(t *testing.T) {
+	fake := &fakeCore{getError: &core.Error{Kind: "unavailable", Message: "laptop needs a login typed by a person"}}
+	text := allText(callSessionTool(t, connectTestClient(t, newAppMachineServer(t, fake, Options{})), appGetTool, map[string]any{"target": "laptop/t1"}))
+	if !strings.Contains(text, "hc machine login laptop") || strings.Contains(text, "asleep") {
+		t.Fatalf("result = %s", text)
+	}
+}
+
+// The line can break between looking at a session and typing into it. The
+// answer keeps the doubt and leaves out how the machine is reached.
+func TestAFailureOnTheWayKeepsTheTargetInside(t *testing.T) {
+	broken := &core.Error{Kind: "unavailable", Message: "laptop is unreachable: cannot reach me@laptop.internal: timed out"}
+	fake := &fakeCore{
+		terminals: map[string]string{"laptop/t1": strings.Replace(appSource("idle"), `"address":"t1"`, `"address":"laptop/t1"`, 1)},
+		sendError: broken, runError: broken,
+	}
+	session := connectTestClient(t, newAppMachineServer(t, fake, Options{AppNew: true}))
+	for tool, want := range map[string]string{appPromptTool: "may still have arrived", appNewTool: "may have started anyway"} {
+		arguments := map[string]any{"target": "laptop/t1"}
+		if tool == appPromptTool {
+			arguments["text"] = "hello"
+		}
+		if text := allText(callSessionTool(t, session, tool, arguments)); !strings.Contains(text, want) || strings.Contains(text, "laptop.internal") {
 			t.Fatalf("%s: %s", tool, text)
 		}
 	}

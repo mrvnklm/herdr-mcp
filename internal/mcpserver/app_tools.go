@@ -216,11 +216,33 @@ func (s *Server) appList(ctx context.Context, arguments json.RawMessage) *mcp.Ca
 	}
 	result := appJSONResult(payload)
 	for _, machine := range listing.Machines {
-		if machine.State != "connected" {
-			result.Content = append(result.Content, &mcp.TextContent{Text: fmt.Sprintf("%s is %s, probably asleep or offline. Its sessions are missing from this list, not ended.", machine.Name, machine.State)})
+		listed := slices.ContainsFunc(listing.Terminals, func(entry core.Entry) bool { return core.MachineOf(entry.Address) == machine.Name })
+		if note := machineNote(machine, listed); note != "" {
+			result.Content = append(result.Content, &mcp.TextContent{Text: note})
 		}
 	}
 	return result
+}
+
+// machineNote says why the sessions of another machine are not in the list,
+// or "" when they are. The states are hc's (hc schema, 0.1.21).
+func machineNote(machine core.Machine, listed bool) string {
+	const missing = " Its sessions are missing from this list, not ended."
+	switch machine.State {
+	case "connected":
+		if listed {
+			return ""
+		}
+		// hc notices a line gone silent only after about 45 s.
+		return machine.Name + " listed no sessions. It may just have gone to sleep: do not report them as ended, check app_list again in a minute."
+	case "connecting", "unreachable":
+		return fmt.Sprintf("%s is %s, probably asleep or offline.", machine.Name, machine.State) + missing
+	case "needs_login", "needs_update":
+		return fmt.Sprintf("%[1]s is waiting for the user: hc machine %[2]s %[1]s.", machine.Name, strings.TrimPrefix(machine.State, "needs_")) + missing
+	case core.StateNotAdded:
+		return fmt.Sprintf("herdr-core knows no machine %s: the user has to add it with hc machine add, or correct --app-machines.", machine.Name)
+	}
+	return fmt.Sprintf("%s is in state %q.", machine.Name, machine.State) + missing
 }
 
 func (s *Server) appGet(ctx context.Context, arguments json.RawMessage) *mcp.CallToolResult {
@@ -348,7 +370,7 @@ func (s *Server) appPrompt(ctx context.Context, arguments json.RawMessage) *mcp.
 	}
 	terminal, err := s.core.Get(ctx, decoded.Target)
 	if err != nil {
-		return errorResult(appPromptTool, appCoreError(decoded.Target, err))
+		return errorResult(appPromptTool, fmt.Errorf("Nothing was sent. %w", appCoreError(decoded.Target, err)))
 	}
 	if terminal.State != "live" {
 		return errorResult(appPromptTool, fmt.Errorf("%s has finished. Nothing was sent; tell the user.", decoded.Target))
@@ -388,7 +410,7 @@ func (s *Server) appPrompt(ctx context.Context, arguments json.RawMessage) *mcp.
 		case contains([]string{"blocked", "status_mismatch", "finished", "not_found"}, core.Kind(err)):
 			return errorResult(appPromptTool, fmt.Errorf("Nothing was sent to %s: %v. Tell the user instead of retrying.", decoded.Target, err))
 		}
-		return errorResult(appPromptTool, fmt.Errorf("Sending to %s failed (%v); it may still have arrived. Check app_read before sending again.", decoded.Target, err))
+		return errorResult(appPromptTool, fmt.Errorf("Sending to %s failed (%v); it may still have arrived. Check app_read before sending again.", decoded.Target, lineError(decoded.Target, err)))
 	}
 	s.logLine("tool %s sent %d characters to %s (status %s, started %s)", appPromptTool, utf8.RuneCountInString(text), decoded.Target, optional(sent.Status), optional(sent.Started))
 	payload := map[string]any{"target": decoded.Target, "sent": true, "status": sent.Status, "started": sent.Started}
@@ -469,11 +491,27 @@ func appCoreError(target string, err error) error {
 	case "finished":
 		return fmt.Errorf("%s has finished; it is no longer a running session.", target)
 	}
-	// hc's own message names the ssh target, which is nobody's business here.
-	if machine := core.MachineOf(target); machine != "" && contains([]string{"unavailable", "machine_unknown"}, core.Kind(err)) {
-		return fmt.Errorf("%s does not answer right now, probably asleep or offline; app_list shows when it is back. Tell the user.", machine)
+	if line := lineError(target, err); line != err {
+		return fmt.Errorf("%w. Tell the user.", line)
 	}
 	return fmt.Errorf("herdr-core did not answer for %s: %w", target, err)
+}
+
+// lineError replaces an error about the line to another machine and returns
+// every other one as it is. hc's text names the ssh target, which stays here.
+func lineError(target string, err error) error {
+	machine, kind := core.MachineOf(target), core.Kind(err)
+	switch {
+	case machine == "":
+		return err
+	case kind == "unavailable" && strings.Contains(err.Error(), "needs a login"):
+		return fmt.Errorf("%[1]s is waiting for the user: hc machine login %[1]s", machine)
+	case kind == "machine_unknown":
+		return fmt.Errorf("herdr-core knows no machine %s", machine)
+	case kind == "unavailable" || errors.Is(err, context.DeadlineExceeded):
+		return fmt.Errorf("%s does not answer right now, probably asleep or offline; app_list shows when it is back", machine)
+	}
+	return err
 }
 
 func appJSONResult(value any) *mcp.CallToolResult {

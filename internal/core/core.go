@@ -227,8 +227,12 @@ type SendResult struct {
 	Turn    int     `json:"turn"`
 }
 
-// Machine is another machine and hc's line to it: connected, connecting or
-// unreachable. hc's reason is left out, it holds the ssh target.
+// StateNotAdded is the state of an allowed machine that hc does not know.
+const StateNotAdded = "not added to hc"
+
+// Machine is another machine and hc's line to it: connected, connecting,
+// unreachable, needs_login or needs_update. hc's reason is left out, it holds
+// the ssh target.
 type Machine struct {
 	Name  string `json:"name"`
 	State string `json:"state"`
@@ -242,7 +246,8 @@ type Listing struct {
 
 // List returns the live terminals here and on the allowed machines, and the
 // state of each of those. hc waits up to 3 s for a machine that hangs and
-// answers without its terminals (measured 2026-12-25, 0.1.21).
+// answers without its terminals; for about 45 s it still calls that machine
+// connected (0.1.21, measured 2026-12-25 and read in its source).
 func (c *Client) List(ctx context.Context) (Listing, error) {
 	var answer, listing Listing
 	if err := c.call(ctx, callTimeout, &answer, "ls", "--json"); err != nil {
@@ -254,7 +259,7 @@ func (c *Client) List(ctx context.Context) (Listing, error) {
 		}
 	}
 	for _, name := range c.machines {
-		machine := Machine{Name: name, State: "not added to hc"}
+		machine := Machine{Name: name, State: StateNotAdded}
 		for _, known := range answer.Machines {
 			if known.Name == name {
 				machine.State = known.State
