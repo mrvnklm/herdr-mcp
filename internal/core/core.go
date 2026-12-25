@@ -151,6 +151,7 @@ type Terminal struct {
 	Turn       int               `json:"turn"`
 	Labels     map[string]string `json:"labels"`
 	PID        int               `json:"pid"`
+	Signal     any               `json:"signal"`
 	Foreground *struct {
 		PID  int      `json:"pid"`
 		Name string   `json:"name"`
@@ -270,6 +271,31 @@ func (c *Client) Send(ctx context.Context, address, text string, onlyIfIdle bool
 	args = append(args, "--", address, text)
 	err := c.call(ctx, sendTimeout, &result, args...)
 	return result, err
+}
+
+// Run starts argv in a new terminal that belongs to nobody and returns its
+// address. argv comes from this program, never from a caller.
+func (c *Client) Run(ctx context.Context, cwd string, labels []string, argv ...string) (string, error) {
+	args := []string{"run", "--json", "--bg", "--keep", "--no-parent", "--cwd", cwd}
+	for _, label := range labels {
+		args = append(args, "--label", label)
+	}
+	args = append(append(args, "--"), argv...)
+	var started struct {
+		Address string `json:"address"`
+	}
+	if err := c.call(ctx, callTimeout, &started, args...); err != nil {
+		return "", err
+	}
+	return started.Address, checkAddress(started.Address)
+}
+
+// Remove drops a finished terminal; hc refuses one that still runs.
+func (c *Client) Remove(ctx context.Context, address string) error {
+	if err := checkAddress(address); err != nil {
+		return err
+	}
+	return c.call(ctx, callTimeout, nil, "rm", "--json", "--", address)
 }
 
 func checkAddress(address string) error {

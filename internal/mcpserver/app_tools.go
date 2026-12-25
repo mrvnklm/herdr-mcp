@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -49,7 +51,7 @@ const (
 )
 
 // appOnlyInstructions replace all others under --app-only, when no herdr terminal panes exist.
-const appOnlyInstructions = `This server reaches the user's Claude Code sessions in the herdr desktop app (herdr-core) with five tools: app_list, app_get, app_read, app_wait, app_prompt. Targets look like t1w. Start with app_list; when the user names a session, match it by folder or title.`
+const appOnlyInstructions = `This server reaches the user's Claude Code sessions in the herdr desktop app (herdr-core) with the app_* tools: app_list, app_get, app_read, app_wait, app_prompt. Targets look like t1w. Start with app_list; when the user names a session, match it by folder or title.`
 
 const appInstructions = `
 
@@ -386,20 +388,28 @@ func (s *Server) appPrompt(ctx context.Context, arguments json.RawMessage) *mcp.
 // appPromptAllowed counts the app_prompt calls of the last minute, refused
 // ones included, against appPromptsPerMinute.
 func (s *Server) appPromptAllowed(now time.Time) error {
-	s.appPromptMu.Lock()
-	defer s.appPromptMu.Unlock()
-	recent := s.appPromptTimes[:0]
-	for _, at := range s.appPromptTimes {
-		if now.Sub(at) < time.Minute {
-			recent = append(recent, at)
-		}
-	}
-	s.appPromptTimes = recent
-	if len(recent) >= appPromptsPerMinute {
+	if !s.appPrompts.take(now, appPromptsPerMinute, time.Minute) {
 		return fmt.Errorf("%d prompts in the last minute is the limit. Nothing was sent; tell the user.", appPromptsPerMinute)
 	}
-	s.appPromptTimes = append(s.appPromptTimes, now)
 	return nil
+}
+
+// recentCalls holds the times of the calls a limit still counts.
+type recentCalls struct {
+	mu    sync.Mutex
+	times []time.Time
+}
+
+// take records a call at now, unless limit calls already lie within window.
+func (r *recentCalls) take(now time.Time, limit int, window time.Duration) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.times = slices.DeleteFunc(r.times, func(at time.Time) bool { return now.Sub(at) >= window })
+	if len(r.times) >= limit {
+		return false
+	}
+	r.times = append(r.times, now)
+	return true
 }
 
 // optional renders a pointer for a log line or a note.

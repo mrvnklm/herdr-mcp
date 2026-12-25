@@ -251,3 +251,40 @@ func TestOnlyClaudeInTheForegroundCounts(t *testing.T) {
 		t.Fatal("no foreground counted as Claude")
 	}
 }
+
+func TestRunStartsInTheBackgroundWithoutAParent(t *testing.T) {
+	var calls [][]string
+	client := NewWithRunner(recordingRunner(`{"address":"t9","state":"live"}`, &calls))
+	address, err := client.Run(context.Background(), "/work", []string{"a=1", "b=2"}, "zsh", "-lic", "exec claude")
+	if err != nil || address != "t9" {
+		t.Fatalf("address = %q, err = %v", address, err)
+	}
+	want := [][]string{{"run", "--json", "--bg", "--keep", "--no-parent", "--cwd", "/work", "--label", "a=1", "--label", "b=2", "--", "zsh", "-lic", "exec claude"}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls = %q", calls)
+	}
+}
+
+// The address goes on into get and rm, so it must be one.
+func TestRunRefusesAnAnswerWithoutAnAddress(t *testing.T) {
+	var calls [][]string
+	for _, answer := range []string{`{}`, `{"address":"vps/t9"}`} {
+		if _, err := NewWithRunner(recordingRunner(answer, &calls)).Run(context.Background(), "/work", nil, "zsh"); err == nil {
+			t.Fatalf("%s accepted", answer)
+		}
+	}
+}
+
+func TestRemoveTakesOnlyALocalAddress(t *testing.T) {
+	var calls [][]string
+	client := NewWithRunner(recordingRunner(`{}`, &calls))
+	if err := client.Remove(context.Background(), "vps/t9"); err == nil {
+		t.Fatal("vps/t9 accepted")
+	}
+	if err := client.Remove(context.Background(), "t9"); err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]string{{"rm", "--json", "--", "t9"}}; !reflect.DeepEqual(calls, want) {
+		t.Fatalf("calls = %q", calls)
+	}
+}

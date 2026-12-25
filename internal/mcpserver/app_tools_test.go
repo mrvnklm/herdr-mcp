@@ -25,6 +25,10 @@ type fakeCore struct {
 	wait      string
 	sent      string
 	sendError error
+	runError  error
+	// started holds the successive hc get answers for t9, the terminal "run"
+	// starts; the last one repeats.
+	started []string
 }
 
 func (f *fakeCore) run(_ context.Context, args ...string) ([]byte, error) {
@@ -35,7 +39,21 @@ func (f *fakeCore) run(_ context.Context, args ...string) ([]byte, error) {
 	switch args[0] {
 	case "ls":
 		return []byte(f.list), nil
+	case "run":
+		if f.runError != nil {
+			return nil, f.runError
+		}
+		return []byte(`{"address":"t9","agent":"zsh","state":"live","turn":0}`), nil
+	case "rm":
+		return []byte(`{"removed":"t9"}`), nil
 	case "get":
+		if target == "t9" && len(f.started) > 0 {
+			answer := f.started[0]
+			if len(f.started) > 1 {
+				f.started = f.started[1:]
+			}
+			return []byte(answer), nil
+		}
 		answer, found := f.terminals[target]
 		if !found {
 			return nil, &core.Error{Kind: "not_found", Message: fmt.Sprintf("no terminal %q", target)}

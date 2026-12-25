@@ -94,10 +94,11 @@ type Server struct {
 	// leaves them out.
 	core    *core.Client
 	appOnly bool
-	// appPromptMu guards appPromptTimes, the app_prompt calls of the last
-	// minute, against appPromptsPerMinute.
-	appPromptMu    sync.Mutex
-	appPromptTimes []time.Time
+	// appPrompts and appNewStarts hold the calls their limits still count.
+	appPrompts      recentCalls
+	appNewStarts    recentCalls
+	appNewReadyWait time.Duration
+	appNewPoll      time.Duration
 
 	// mu guards the fields Reload swaps while calls are in flight.
 	mu      sync.Mutex
@@ -145,18 +146,24 @@ type Options struct {
 	// Core, when set, adds the app_* tools for the sessions of the herdr
 	// desktop app, which live in herdr-core instead of the herdr TUI.
 	Core *core.Client
+	// AppNew adds app_new to them: a new Claude Code session in a new tab of
+	// the desktop app, beside a running one. It needs Core.
+	AppNew bool
 }
 
 func serverInstructions(options Options) string {
-	if options.AppOnly {
-		return appOnlyInstructions
-	}
 	text := instructions
-	if options.MaxWaitMS > 0 {
+	switch {
+	case options.AppOnly:
+		text = appOnlyInstructions
+	case options.MaxWaitMS > 0:
 		text += nonBlockingInstructions
 	}
-	if options.Core != nil {
+	if options.Core != nil && !options.AppOnly {
 		text += appInstructions
+	}
+	if options.AppNew {
+		text += appNewInstructions
 	}
 	return text
 }
@@ -165,6 +172,9 @@ func serverInstructions(options Options) string {
 func New(options Options) (*Server, error) {
 	if options.AppOnly && (options.Core == nil || options.SessionActions || options.SessionNew) {
 		return nil, fmt.Errorf("--app-only needs --app and excludes --session-actions and --session-new")
+	}
+	if options.AppNew && options.Core == nil {
+		return nil, fmt.Errorf("--app-new needs --app")
 	}
 	mcpServer := mcp.NewServer(&mcp.Implementation{
 		Name:    "herdr-mcp",
@@ -196,6 +206,9 @@ func New(options Options) (*Server, error) {
 		sessionNewSettle:    defaultSessionNewSettle,
 		sessionNewReadyWait: defaultSessionNewReadyWait,
 		sessionNewGoneAfter: defaultSessionNewGoneAfter,
+
+		appNewReadyWait: defaultAppNewReadyWait,
+		appNewPoll:      defaultAppNewPoll,
 	}
 	// A cap without a default must still bound an omitted lines: Herdr's own
 	// default is not part of its schema and may exceed the cap. The default
@@ -218,6 +231,9 @@ func New(options Options) (*Server, error) {
 	if options.Core != nil {
 		server.core = options.Core
 		server.registerAppTools()
+	}
+	if options.AppNew {
+		server.registerAppNew()
 	}
 	return server, nil
 }
