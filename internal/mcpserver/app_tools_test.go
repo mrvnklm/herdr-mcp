@@ -25,7 +25,12 @@ type fakeCore struct {
 	wait      string
 	sent      string
 	sendError error
-	runError  error
+	// sendOnce is the answer to the first hc send only.
+	sendOnce error
+	runError error
+	// conversation is what the history script writes.
+	conversation string
+	execError    error
 	// started holds the successive hc get answers for t9, the terminal "run"
 	// starts; the last one repeats.
 	started []string
@@ -73,7 +78,13 @@ func (f *fakeCore) run(_ context.Context, args ...string) ([]byte, error) {
 		return []byte(f.read), nil
 	case "wait":
 		return []byte(f.wait), nil
+	case "exec":
+		return []byte(f.conversation), f.execError
 	case "send":
+		if err := f.sendOnce; err != nil {
+			f.sendOnce = nil
+			return nil, err
+		}
 		if f.sent == "" {
 			return []byte(`{"status":"idle","started":true,"turn":4}`), f.sendError
 		}
@@ -160,7 +171,7 @@ func TestAppPromptSendsOnlyToAnAgentThatTakesInput(t *testing.T) {
 	}{
 		{"idle", []string{"send", "--json", "--if", "idle", "--", "t1", "hello"}, "Prompt sent"},
 		{"done", []string{"send", "--json", "--", "t1", "hello"}, "Prompt sent"},
-		{"working", nil, "still working"},
+		{"working", []string{"send", "--json", "--if", "working", "--", "t1", "hello"}, "Prompt sent"},
 		{"blocked", nil, "waits for an answer on its screen (dialog open)"},
 		{"error", nil, "is in status"},
 		{"", nil, "runs no coding agent"},
@@ -397,6 +408,8 @@ func TestAppPromptReportsWhatHCSaw(t *testing.T) {
 		`{"status":"idle","started":false,"turn":4}`:    "did not start working",
 		`{"status":null,"started":null,"turn":0}`:       "reported status unknown",
 		`{"status":"blocked","started":false,"turn":4}`: "reported status blocked",
+		// done has no guard in hc, so the agent can be at work again by then.
+		`{"status":"working","started":true,"turn":4}`: "not read yet",
 	}
 	for answer, want := range cases {
 		fake := &fakeCore{terminals: map[string]string{"t1": appTerminal("t1", "idle")}, sent: answer}
@@ -408,13 +421,14 @@ func TestAppPromptReportsWhatHCSaw(t *testing.T) {
 	}
 }
 
-// A timed-out send is probably still on its way; saying "may have arrived,
-// check app_read" made a client resend before the first one showed.
-func TestAppPromptTimeoutSaysDoNotResend(t *testing.T) {
+// hc drops a prompt it still holds back when the call ends, so "still being
+// delivered, do not send it again" lost prompts. The conversation shows which
+// of the two happened, texts still in the queue included.
+func TestAppPromptTimeoutSaysHowToFindOut(t *testing.T) {
 	fake := &fakeCore{terminals: map[string]string{"t1": appTerminal("t1", "idle")}, sendError: fmt.Errorf("hc send did not answer in time: %w", context.DeadlineExceeded)}
 	session := connectTestClient(t, newAppServer(t, fake, Options{}))
 	result := callSessionTool(t, session, appPromptTool, map[string]any{"target": "t1", "text": "hello"})
-	if !result.IsError || !strings.Contains(resultText(result), "Do not send it again") {
+	if !result.IsError || !strings.Contains(resultText(result), "only if it is not there") || strings.Contains(resultText(result), "did not type") {
 		t.Fatalf("result = %s", resultText(result))
 	}
 }

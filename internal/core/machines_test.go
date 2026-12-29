@@ -17,7 +17,7 @@ func TestOnlyAllowedMachinesAreReached(t *testing.T) {
 		if _, err := client.Get(ctx, address); err == nil {
 			t.Fatalf("get %q accepted", address)
 		}
-		if _, err := client.Send(ctx, address, "x", true); err == nil {
+		if _, err := client.Send(ctx, address, "x", "idle"); err == nil {
 			t.Fatalf("send %q accepted", address)
 		}
 		if _, err := client.Wait(ctx, address, time.Second); err == nil {

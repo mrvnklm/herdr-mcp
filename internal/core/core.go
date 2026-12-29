@@ -304,17 +304,18 @@ func (c *Client) Wait(ctx context.Context, address string, wait time.Duration) (
 	return result, err
 }
 
-// Send pastes text and presses Enter. With onlyIfIdle hc types only while the
-// agent is idle. hc itself never types into a blocked agent without --force,
-// which this client never passes.
-func (c *Client) Send(ctx context.Context, address, text string, onlyIfIdle bool) (SendResult, error) {
+// Send pastes text and presses Enter. With onlyIf ("idle" or "working", the
+// two hc knows) hc types only while the agent has that status and otherwise
+// answers status_mismatch without typing. hc itself never types into a blocked
+// agent without --force, which this client never passes.
+func (c *Client) Send(ctx context.Context, address, text, onlyIf string) (SendResult, error) {
 	var result SendResult
 	if err := c.CheckAddress(address); err != nil {
 		return result, err
 	}
 	args := []string{"send", "--json"}
-	if onlyIfIdle {
-		args = append(args, "--if", "idle")
+	if onlyIf != "" {
+		args = append(args, "--if", onlyIf)
 	}
 	args = append(args, "--", address, text)
 	err := c.call(ctx, sendTimeout, &result, args...)
@@ -366,6 +367,18 @@ func (c *Client) CheckAddress(address string) error {
 }
 
 func (c *Client) call(ctx context.Context, timeout time.Duration, into any, args ...string) error {
+	out, err := c.output(ctx, timeout, args...)
+	if err != nil || into == nil {
+		return err
+	}
+	if err := json.Unmarshal(out, into); err != nil {
+		return fmt.Errorf("hc %s answered with something that is not its JSON: %w", args[0], err)
+	}
+	return nil
+}
+
+// output runs hc and returns what it wrote.
+func (c *Client) output(ctx context.Context, timeout time.Duration, args ...string) ([]byte, error) {
 	if c.slots != nil {
 		slotCtx, stop := context.WithTimeout(ctx, slotWait)
 		select {
@@ -374,22 +387,12 @@ func (c *Client) call(ctx context.Context, timeout time.Duration, into any, args
 			defer func() { <-c.slots }()
 		case <-slotCtx.Done():
 			stop()
-			return fmt.Errorf("%d herdr-core calls are already running; try again in a moment", maxCalls)
+			return nil, fmt.Errorf("%d herdr-core calls are already running; try again in a moment", maxCalls)
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := c.run(ctx, args...)
-	if err != nil {
-		return err
-	}
-	if into == nil {
-		return nil
-	}
-	if err := json.Unmarshal(out, into); err != nil {
-		return fmt.Errorf("hc %s answered with something that is not its JSON: %w", args[0], err)
-	}
-	return nil
+	return c.run(ctx, args...)
 }
 
 // execRunner runs the hc binary. hc prints its own errors as JSON on stderr

@@ -25,10 +25,10 @@ func recordingRunner(answer string, calls *[][]string) Runner {
 func TestSendPutsTheTextAfterTheSeparator(t *testing.T) {
 	var calls [][]string
 	client := NewWithRunner(recordingRunner(`{}`, &calls))
-	if _, err := client.Send(context.Background(), "t1w", "--force yes", true); err != nil {
+	if _, err := client.Send(context.Background(), "t1w", "--force yes", "idle"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Send(context.Background(), "t1w", "hello", false); err != nil {
+	if _, err := client.Send(context.Background(), "t1w", "hello", ""); err != nil {
 		t.Fatal(err)
 	}
 	want := [][]string{
@@ -56,7 +56,7 @@ func TestEveryCallRefusesAnythingButALocalAddress(t *testing.T) {
 		if _, err := client.Wait(ctx, address, time.Second); err == nil {
 			t.Fatalf("wait %q accepted", address)
 		}
-		if _, err := client.Send(ctx, address, "x", true); err == nil {
+		if _, err := client.Send(ctx, address, "x", "idle"); err == nil {
 			t.Fatalf("send %q accepted", address)
 		}
 	}
@@ -96,7 +96,7 @@ func fakeHC(t *testing.T, script string) string {
 // 2026-11-19: not_found exits 3, blocked 9, status_mismatch 10.
 func TestHCErrorsKeepTheirKind(t *testing.T) {
 	path := fakeHC(t, `echo '{"error":{"hint":"nothing was typed","kind":"blocked","message":"t1 is blocked"}}' >&2; exit 9`)
-	_, err := newUnguarded(path).Send(context.Background(), "t1", "x", true)
+	_, err := newUnguarded(path).Send(context.Background(), "t1", "x", "idle")
 	if Kind(err) != "blocked" || !strings.Contains(err.Error(), "nothing was typed") {
 		t.Fatalf("err = %v", err)
 	}
@@ -202,7 +202,7 @@ func TestDefaultSocketFollowsHCSession(t *testing.T) {
 func TestSendReadsWhatHCSaw(t *testing.T) {
 	var calls [][]string
 	client := NewWithRunner(recordingRunner(`{"status":"done","started":false,"turn":4}`, &calls))
-	result, err := client.Send(context.Background(), "t1", "x", false)
+	result, err := client.Send(context.Background(), "t1", "x", "")
 	if err != nil || result.Status == nil || *result.Status != "done" || result.Started == nil || *result.Started {
 		t.Fatalf("result = %+v, err = %v", result, err)
 	}
